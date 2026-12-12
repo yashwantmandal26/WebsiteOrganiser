@@ -49,7 +49,7 @@
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js">
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js">
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js">
-  <link rel="stylesheet" href="bundle.min.css?v=1190">
+  <link rel="stylesheet" href="bundle.min.css?v=1196">
 
   <link rel="manifest" href="manifest.json">
 
@@ -345,10 +345,10 @@
   </div>
 
   <!-- Modal for adding/editing a group -->
-  <div id="group-modal" class="modal-container">
+  <div id="group-modal" class="modal-container" role="dialog" aria-modal="true" aria-labelledby="group-modal-title">
     <div class="modal-content">
       <h2 id="group-modal-title"><img src="media/rename.png" style="width:24px;height:24px;margin-right:10px;vertical-align:middle;">Create New Group</h2>
-      <input type="text" id="group-name-input" placeholder="Enter group name...">
+      <input type="text" id="group-name-input" aria-label="Group name" placeholder="Enter group name...">
 
       <!-- Colour picker — shown only when editing (admin) -->
       <div id="group-color-picker-row" class="group-color-picker-row" style="display:none;">
@@ -655,7 +655,7 @@
     })();
   </script>
   <!-- Application Bundle -->
-  <script defer src="bundle.min.js?v=1190"></script>
+  <script defer src="bundle.min.js?v=1196"></script>
 
   <div id="toast-container"></div>
   <!-- Global keyword tooltip portal — lives at body level to avoid contain:paint clipping -->

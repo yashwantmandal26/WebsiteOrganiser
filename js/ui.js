@@ -301,15 +301,44 @@
         WO.unlockScroll();
     };
 
-    WO.toggleModal = function (modal, show) {
+    const previousModalFocus = new WeakMap();
+
+    function getModalTabStops(modal) {
+        return Array.from(modal.querySelectorAll('button, input, textarea, select, a[href], [tabindex]'))
+            .filter(el => el.tabIndex >= 0 && !el.disabled && el.getClientRects().length &&
+                getComputedStyle(el).visibility === 'visible');
+    }
+
+    WO.toggleModal = function (modal, show, opener = document.activeElement) {
         if (!modal) return;
         if (show) {
+            if (!modal.classList.contains('visible')) previousModalFocus.set(modal, opener);
+            modal.inert = false;
             modal.classList.add('visible');
             WO.lockScroll();
+            requestAnimationFrame(() => {
+                if (modal.classList.contains('visible') && !modal.contains(document.activeElement)) {
+                    const stops = getModalTabStops(modal);
+                    const firstInput = stops.find(el => el.matches('input:not([readonly]), textarea:not([readonly])'));
+                    (firstInput || stops[0])?.focus({ preventScroll: true });
+                }
+            });
         }
         else {
+            modal.inert = true;
             modal.classList.remove('visible');
             WO.unlockScroll();
+            const previous = previousModalFocus.get(modal);
+            if (previous?.isConnected) {
+                previous.focus({ preventScroll: true });
+                requestAnimationFrame(() => {
+                    if (!modal.classList.contains('visible') && previous.isConnected &&
+                            (modal.contains(document.activeElement) || document.activeElement === document.body)) {
+                        previous.focus({ preventScroll: true });
+                    }
+                });
+            }
+            previousModalFocus.delete(modal);
         }
         if (typeof WO.highlightRecentlyAddedKeyword === 'function') {
             requestAnimationFrame(WO.highlightRecentlyAddedKeyword);
@@ -490,6 +519,7 @@
                 const isAuthorized = !!(user && user.email && adminEmails.includes(user.email.toLowerCase()));
                 WO.adminLoggedIn = isAuthorized;
                 WO.updateAdminButton();
+                if (isAuthorized) WO.syncPendingChanges().catch(() => {});
                 // Only re-render if auth state actually changed AND data is loaded
                 if (isAuthorized !== _prevAuthState && WO.groups && WO.groups.length > 0) {
                     WO.renderGroups();
@@ -665,9 +695,13 @@
         // Group Modal
         const saveGroupBtn = document.getElementById('save-group-btn');
         if (saveGroupBtn) saveGroupBtn.addEventListener('click', () => WO.saveGroup());
-        if (addFab) addFab.addEventListener('click', () => WO.openGroupModal('add'));
+        if (addFab) addFab.addEventListener('click', e => WO.openGroupModal('add', null, e.currentTarget));
         if (cancelGroupBtn) cancelGroupBtn.addEventListener('click', () => WO.toggleModal(groupModal, false));
-        if (groupNameInput) groupNameInput.addEventListener('keydown', e => { if (e.key === 'Enter') WO.saveGroup(); });
+        if (groupNameInput) groupNameInput.addEventListener('keydown', e => {
+            if (e.key !== 'Enter' || e.isComposing) return;
+            e.preventDefault();
+            WO.saveGroup();
+        });
         window.closeGroupModal = () => WO.toggleModal(groupModal, false);
 
         // Fast in-app dashboard refresh
@@ -1040,12 +1074,26 @@
 
         // ── Merged keydown handler — single listener handles both modal shortcuts and search auto-focus
         document.addEventListener('keydown', e => {
+            if (e.defaultPrevented) return;
             const key = WO.getEventKey(e);
-            const activeModal = document.querySelector('.modal-container.visible');
+            const activeModal = document.activeElement.closest('.modal-container.visible') ||
+                document.querySelector('.modal-container.visible');
 
             if (activeModal) {
+                if (key === 'Tab') {
+                    const stops = getModalTabStops(activeModal);
+                    const first = stops[0];
+                    const last = stops[stops.length - 1];
+                    const focused = document.activeElement;
+                    if (!stops.includes(focused) || focused === (e.shiftKey ? first : last)) {
+                        e.preventDefault();
+                        (e.shiftKey ? last : first)?.focus({ preventScroll: true });
+                    }
+                    return;
+                }
                 // Modal keyboard shortcuts
                 if (key === 'Enter') {
+                    if (e.target.closest('button, a, select, textarea, [contenteditable="true"]')) return;
                     const saveBtn = activeModal.querySelector('.btn:not(.btn-secondary), #admin-login-btn, #save-group-btn, #rename-save-btn, #add-keyword-save-btn');
                     if (saveBtn) { e.preventDefault(); saveBtn.click(); }
                     return;
@@ -1071,11 +1119,8 @@
             const tag = document.activeElement && document.activeElement.tagName;
             if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
             if (document.querySelector('#preferences-dialog[open]')) return;
-            if (e.ctrlKey || e.metaKey || e.altKey) return;
-            const skip = ['Tab','Escape','Enter','ArrowUp','ArrowDown','ArrowLeft','ArrowRight',
-                          'F1','F2','F3','F4','F5','F6','F7','F8','F9','F10','F11','F12',
-                          'Shift','CapsLock','Insert','Delete','Home','End','PageUp','PageDown'];
-            if (skip.includes(e.key)) return;
+            if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.key === ' ' ||
+                document.activeElement?.isContentEditable) return;
             // searchInput is not in initUI scope — query it directly (same as original)
             const si = document.getElementById('google-search-input');
             if (si) si.focus();

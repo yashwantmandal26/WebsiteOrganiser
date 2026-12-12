@@ -1,13 +1,18 @@
 (function(WO) {
-    const defaults = {
+    const soundDefaultsVersion = 1;
+    const soundDefaults = {
         hoverSound: true,
         clickSound: true,
         volume: 55,
-        hoverTone: 'soft',
-        clickTone: 'digital',
+        hoverTone: 'wood',
+        clickTone: 'soft',
         hoverVolume: 15,
         clickVolume: 100,
         hoverCooldown: 90,
+        soundDefaultsVersion
+    };
+    const defaults = {
+        ...soundDefaults,
         showClock: true,
         showSeconds: true,
         secondsDefaulted: true,
@@ -205,6 +210,7 @@
     function normalize(saved) {
         const result = {...defaults};
         if (!saved || typeof saved !== 'object') return result;
+        if (saved.soundDefaultsVersion !== soundDefaultsVersion) saved = {...saved, ...soundDefaults};
         if (saved.accent === 'purple') saved.accent = 'violet';
         const isExplicit = saved.secondsDefaulted === true;
         if (!isExplicit) {
@@ -221,6 +227,10 @@
     }
     let saved;
     try { saved = JSON.parse(localStorage.getItem('wo-preferences')); } catch {}
+    if (saved?.soundDefaultsVersion !== soundDefaultsVersion) {
+        saved = {...saved, ...soundDefaults};
+        try { localStorage.setItem('wo-preferences', JSON.stringify(saved)); } catch {}
+    }
     WO.preferences = normalize(saved);
 
     WO.syncWallpaperDim = function () {
@@ -502,7 +512,11 @@
 
     function focusSearch() {
         const input = document.getElementById('google-search-input');
-        if (input) { input.focus(); input.select(); }
+        if (input) {
+            input.focus();
+            input.select();
+            WO.showSearchHistory?.();
+        }
     }
 
     // ── Cycle Accent Color function ──

@@ -2005,6 +2005,7 @@ body:has(.modal-container.visible)::after {
 .modal-container.visible {
   opacity: 1;
   visibility: visible;
+  transition: opacity 0.4s ease;
 }
 
 .modal-content {
@@ -3893,19 +3894,6 @@ body.admin-mode .admin-hub-wrapper {
   -moz-border-radius: 50%;
   width: 24px;
   height: 24px;
-}
-  -moz-border-radius: 50% !important;
-  overflow: hidden !important;
-  width: 44px !important;
-  height: 44px !important;
-  padding: 0 !important;
-  display: flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  min-width: 44px !important;
-  min-height: 44px !important;
-  max-width: 44px !important;
-  max-height: 44px !important;
 }
 
 /* Responsive border-radius for mobile and desktop consistency */

@@ -15,7 +15,7 @@
 //   The activate event will wipe all old caches automatically.
 // =====================================================
 
-const CACHE_VERSION = 'wo-v1190';
+const CACHE_VERSION = 'wo-v1196';
 const CACHE_NAME = `websiteorganiser-${CACHE_VERSION}`;
 const FAVICON_CACHE_NAME = 'websiteorganiser-favicons-v1';
 
@@ -29,8 +29,8 @@ const PRECACHE_URLS = [
   '/fonts/inter-latin-400.woff2',
   '/fonts/inter-latin-500.woff2',
   '/fonts/inter-latin-700.woff2',
-  '/bundle.min.css?v=1190',
-  '/bundle.min.js?v=1190',
+  '/bundle.min.css?v=1196',
+  '/bundle.min.js?v=1196',
 ];
 
 // ─── Install ──────────────────────────────────────────────────────────────────
@@ -154,7 +154,8 @@ async function cacheFirst(request) {
 // ─── Strategy: Fast Network-First with Instant Cache Fallback for HTML ───────
 async function fastNetworkFirstHTML(request) {
   const cache = await caches.open(CACHE_NAME);
-  const cached = await cache.match(request);
+  const cached = await cache.match(request) ||
+    (request.mode === 'navigate' ? await cache.match('/index.html') : null);
 
   const fetchPromise = fetch(request).then((response) => {
     if (response && response.ok) {

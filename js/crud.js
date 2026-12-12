@@ -28,7 +28,7 @@
         });
     }
 
-    WO.openGroupModal = function (mode, index = null) {
+    WO.openGroupModal = function (mode, index = null, opener) {
         const groupModal      = document.getElementById('group-modal');
         const groupModalTitle = document.getElementById('group-modal-title');
         const groupNameInput  = document.getElementById('group-name-input');
@@ -57,7 +57,7 @@
             colorRow.style.display = 'none';
         }
 
-        WO.toggleModal(groupModal, true);
+        WO.toggleModal(groupModal, true, opener);
         groupNameInput.focus();
     };
 
@@ -108,6 +108,7 @@
         if (WO.groupModalMode === 'edit' && !WO.adminLoggedIn) { alert('Admin access required to rename groups.'); return; }
         const newName = groupNameInput.value.trim();
         if (!newName) { alert('Group name cannot be empty.'); return; }
+        if (newName.length > 240) { alert('Group names can contain up to 240 characters.'); return; }
         if (WO.containsBlockedContent(newName)) return;
         const duplicate = WO.groups.some((g, i) =>
             g.name.trim().toLowerCase() === newName.toLowerCase() && (WO.groupModalMode === 'add' || i !== WO.currentGroupIndex)
@@ -143,7 +144,8 @@
         WO.toggleModal(groupModal, false);
         groupNameInput.value = '';
         if (colorInput) delete colorInput.dataset.autoReset;
-        await WO.syncAndSaveGroups().catch(() => {});
+        const contribution = WO.groupModalMode === 'add' ? { type: 'group', groupName: newName } : undefined;
+        await WO.syncAndSaveGroups(contribution).catch(() => {});
         WO.renderGroups();
     };
     window.saveGroup      = WO.saveGroup;
@@ -217,6 +219,7 @@
             const kw   = (document.getElementById('add-keyword-input')  || {}).value?.trim() || '';
             const desc = (document.getElementById('add-keyword-desc-input') || {}).value?.trim() || '';
             if (!kw) { alert('Please enter a name or link.'); return; }
+            if (kw.length > 2048) { alert('Website names and links can contain up to 2,048 characters.'); return; }
 
             const group = WO.groups[WO.addKeywordTargetGroupIndex];
             if (!group) { alert('Group not found.'); return; }
@@ -246,17 +249,21 @@
             if (WO.containsBlockedContent(kw)) { alert('Content blocked.'); return; }
 
             const addedAt = Date.now();
-            const bookmarkId = WO.createBookmarkId();
+            group.keywords.push(kw);
+            WO.ensureStableBookmarkIds();
+            const bookmarkId = group.keywordIds[group.keywords.length - 1];
             const ek = bookmarkId;
             WO.lastAddedKeyword    = kw;
             WO.lastAddedGroupIndex = WO.addKeywordTargetGroupIndex;
-            group.keywords.unshift(kw);
-            group.keywordIds.unshift(bookmarkId);
             if (!WO.keywordAddedAt || typeof WO.keywordAddedAt !== 'object') WO.keywordAddedAt = {};
             WO.keywordAddedAt[ek] = addedAt;
             const legacyKey = WO.getKeywordEncodedKey(kw);
             if (legacyKey && legacyKey !== ek) {
                 WO.keywordAddedAt[legacyKey] = addedAt;
+            }
+            if (desc) {
+                WO.keywordDescriptions[ek] = desc;
+                if (legacyKey && legacyKey !== ek) WO.keywordDescriptions[legacyKey] = desc;
             }
 
             if (typeof WO.logActivity === 'function') {
@@ -272,18 +279,11 @@
             WO.renderGroups();
 
             try {
-                await WO.syncAndSaveGroups();
+                await WO.syncAndSaveGroups({ type: 'bookmark', groupName: group.name, keyword: kw, description: desc, addedAt });
             } catch (e) {
                 console.error('Failed to save keyword:', e);
-                // Keep the local change. The persistent sync indicator exposes retry.
+                // The local change remains queued for retry.
             }
-
-            const tasks = [WO.saveKeywordAddedAt(kw, addedAt, bookmarkId)];
-            if (desc) {
-                if (!WO.keywordDescriptions || typeof WO.keywordDescriptions !== 'object') WO.keywordDescriptions = {};
-                tasks.push(WO.saveKeywordDescription(kw, desc, bookmarkId));
-            }
-            Promise.all(tasks).catch(e => console.error('Failed to save keyword metadata:', e));
         } catch (e) {
             console.error('Unhandled error in saveNewKeyword:', e);
             alert('An unexpected error occurred: ' + e.message);
@@ -397,8 +397,8 @@
         }
 
         WO.groups[WO.renameTargetGroupIndex].keywords[WO.renameTargetKeywordIndex] = newKeyword;
-        await WO.saveKeywordDescription(newKeyword, newDescription, metadataKey);
-        await WO.syncAndSaveGroups().catch(() => {});
+        const groupSave = WO.syncAndSaveGroups().catch(() => {});
+        await Promise.all([groupSave, WO.saveKeywordDescription(newKeyword, newDescription, metadataKey)]);
         WO.renderGroups();
         WO.toggleModal(renameModal, false);
 
@@ -460,27 +460,8 @@
         const parsed = (typeof WO.parseKeyword === 'function') ? WO.parseKeyword(kw) : { displayText: kw };
         const displayName = (parsed && parsed.displayText) ? parsed.displayText : kw;
 
-        // ── Normal User Deletion: Soft delete (hidden from everyone, not permanently removed) ──
         if (!WO.adminLoggedIn) {
-            if (!confirm(`Delete "${displayName}"? It will not be shown to anyone.`)) return;
-
-            await WO.animateKeywordOut(groupIndex, kw);
-            await WO.saveKeywordDeletedStatus(kw, true, metadataKey);
-            WO.renderGroups();
-
-            if (typeof WO.logActivity === 'function') {
-                WO.logActivity('DELETE_KEYWORD', {
-                    targetName: displayName,
-                    groupName: group.name,
-                    groupIndex: groupIndex,
-                    diff: { type: 'soft_delete', hidden: true }
-                });
-            }
-
-            window.showToast(`"${displayName}" deleted (hidden from view).`, 6000, 'Undo', async () => {
-                await WO.saveKeywordDeletedStatus(kw, false, metadataKey);
-                WO.renderGroups();
-            });
+            window.showToast('Admin access is required to delete a bookmark.', 3000);
             return;
         }
 
@@ -1079,17 +1060,7 @@
                         if (imported.preferences.personalUsage) { WO.localClickCounts = imported.preferences.personalUsage; WO.saveLocalUsage(); }
                         if (['light','dark','solid-dark'].includes(imported.preferences.theme)) WO.setTheme(imported.preferences.theme);
                     }
-                    await WO.syncAndSaveGroups();
-                    try {
-                        await Promise.all([
-                            WO.clickCountsRef.set(WO.globalClickCounts),
-                            WO.descriptionsRef.set(WO.keywordDescriptions),
-                            WO.keywordAddedAtRef.set(WO.keywordAddedAt),
-                            WO.deletedStatusRef.set(WO.keywordDeletedStatus)
-                        ]);
-                    } catch (e) {
-                        console.error('Failed to sync metadata:', e);
-                    }
+                    await WO.syncAndSaveGroups(undefined, { includeMetadata: true });
                     WO.saveLocalDataBackup();
                     WO.renderGroups();
                     if (choice === 'replace') {
@@ -1250,12 +1221,8 @@
         const raw = localStorage.getItem('websiteorganiser_recovery_before_import_v1');
         if (!raw) { window.showToast('No import recovery snapshot is available.', 3000); return; }
         const recovery = JSON.parse(raw);
-        if (!WO.applyLocalDataBackup(recovery)) throw new Error('The import recovery snapshot is invalid.');
-        await WO.syncAndSaveGroups().catch(() => {});
-        await Promise.all([
-            WO.clickCountsRef.set(WO.globalClickCounts), WO.descriptionsRef.set(WO.keywordDescriptions),
-            WO.keywordAddedAtRef.set(WO.keywordAddedAt), WO.deletedStatusRef.set(WO.keywordDeletedStatus)
-        ]).catch(e => console.error('Failed to restore recovery metadata:', e));
+        if (!WO.applyLocalDataBackup(recovery, false)) throw new Error('The import recovery snapshot is invalid.');
+        await WO.syncAndSaveGroups(undefined, { includeMetadata: true }).catch(() => {});
         WO.saveLocalDataBackupNow(); WO.renderGroups();
         window.showToast('Previous library restored.', 4000);
     };

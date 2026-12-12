@@ -486,7 +486,7 @@
             } catch (e) {}
 
             // 2. Sync to Firestore in background
-            if (window.firebaseModular && window.db) {
+            if (WO.adminLoggedIn && window.firebaseModular && window.db) {
                 try {
                     const docRef = window.firebaseModular.doc(window.db, 'activityLogs', logId);
                     await window.firebaseModular.setDoc(docRef, logEntry);

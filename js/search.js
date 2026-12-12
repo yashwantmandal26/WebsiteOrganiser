@@ -5,7 +5,7 @@
 //   • User types → run live keyword search against WO.groups
 //   • Keywords found  → show suggestion cards (existing keyword UI)
 //   • No keywords     → hide dropdown silently (no noise)
-//   • Empty input     → show recent Google search history
+//   • Click the empty field or press Arrow Down to open recent searches
 //   • Enter           → if keyword suggestions exist → open first/selected
 //                       else → Google search
 //   • Live group card filtering still works (activeKeywordSearchQuery)
@@ -52,93 +52,46 @@
         let _pastedImageDataUrl = null;
         let _pastedImageBlob = null;
         let _pastedImageIsDirectUrl = false;
-        let _uploadedLensUrl = null;
-        let _isUploadingLens = false;
+        let imageReader = null;
+        let activeImageSearch = null;
 
-        async function uploadImageForLens(blob) {
-            if (!blob) return;
-            _isUploadingLens = true;
-            _uploadedLensUrl = null;
-            try {
-                const ext = (blob.type && blob.type.split('/')[1]) || 'png';
-                const filename = 'search_' + Date.now() + '.' + ext;
-                const fd = new FormData();
-                fd.append('file', blob, filename);
+        function cancelImageSearch() {
+            if (imageReader?.readyState === FileReader.LOADING) imageReader.abort();
+            imageReader = null;
+            if (!activeImageSearch) return;
+            activeImageSearch.controller.abort();
+            activeImageSearch.tab?.close();
+            activeImageSearch = null;
+            lensSearchBtn?.removeAttribute('aria-busy');
+        }
 
-                // Primary host: kappa.lol (CORS enabled, direct raw image file served, accepted by Google Lens)
+        async function uploadImageForLens(blob, signal) {
+            const uploads = [
+                ['https://kappa.lol/api/upload', data => data.link],
+                ['https://sxcu.net/api/files/create', data => data.url && data.url + '.png'],
+                ['https://tmpfiles.org/api/v1/upload', data => data.data?.url?.replace('tmpfiles.org/', 'tmpfiles.org/dl/')]
+            ];
+            const form = new FormData();
+            form.append('file', blob, 'image.' + (blob.type.split('/')[1] || 'png'));
+
+            for (const [endpoint, getLink] of uploads) {
+                if (signal.aborted) return null;
+                const attempt = new AbortController();
+                const abort = () => attempt.abort();
+                const timeout = setTimeout(abort, 3000);
+                signal.addEventListener('abort', abort, { once: true });
                 try {
-                    const controller = new AbortController();
-                    const timeoutId = setTimeout(() => controller.abort(), 5000);
-                    const res = await fetch('https://kappa.lol/api/upload', {
-                        method: 'POST',
-                        body: fd,
-                        signal: controller.signal
-                    });
-                    clearTimeout(timeoutId);
-                    if (res.ok) {
-                        const json = await res.json();
-                        if (json && json.link) {
-                            _uploadedLensUrl = json.link;
-                            console.log('[Google Lens] Direct image ready via kappa:', _uploadedLensUrl);
-                            return;
-                        }
-                    }
-                } catch (e1) {
-                    console.warn('[Google Lens] kappa.lol upload failed, trying fallback:', e1);
+                    const response = await fetch(endpoint, { method: 'POST', body: form, signal: attempt.signal });
+                    const url = response.ok && getLink(await response.json());
+                    if (url && /^https?:\/\//i.test(url) && !signal.aborted) return url;
+                } catch {
+                    // Try the next host after a network error or timeout.
+                } finally {
+                    clearTimeout(timeout);
+                    signal.removeEventListener('abort', abort);
                 }
-
-                // Fallback host 1: sxcu.net (CORS enabled, direct image at url.png)
-                try {
-                    const controller2 = new AbortController();
-                    const timeoutId2 = setTimeout(() => controller2.abort(), 5000);
-                    const fd2 = new FormData();
-                    fd2.append('file', blob, filename);
-                    const res2 = await fetch('https://sxcu.net/api/files/create', {
-                        method: 'POST',
-                        body: fd2,
-                        signal: controller2.signal
-                    });
-                    clearTimeout(timeoutId2);
-                    if (res2.ok) {
-                        const json2 = await res2.json();
-                        if (json2 && json2.url) {
-                            _uploadedLensUrl = json2.url + '.png';
-                            console.log('[Google Lens] Direct image ready via sxcu:', _uploadedLensUrl);
-                            return;
-                        }
-                    }
-                } catch (e2) {
-                    console.warn('[Google Lens] sxcu.net fallback failed:', e2);
-                }
-
-                // Fallback host 2: tmpfiles.org
-                try {
-                    const controller3 = new AbortController();
-                    const timeoutId3 = setTimeout(() => controller3.abort(), 5000);
-                    const fd3 = new FormData();
-                    fd3.append('file', blob, filename);
-                    const res3 = await fetch('https://tmpfiles.org/api/v1/upload', {
-                        method: 'POST',
-                        body: fd3,
-                        signal: controller3.signal
-                    });
-                    clearTimeout(timeoutId3);
-                    if (res3.ok) {
-                        const json3 = await res3.json();
-                        if (json3 && json3.data && json3.data.url) {
-                            _uploadedLensUrl = json3.data.url.replace('tmpfiles.org/', 'tmpfiles.org/dl/');
-                            console.log('[Google Lens] Direct image ready via tmpfiles:', _uploadedLensUrl);
-                            return;
-                        }
-                    }
-                } catch (e3) {
-                    console.warn('[Google Lens] tmpfiles.org fallback failed:', e3);
-                }
-            } catch (err) {
-                console.warn('[Google Lens] Upload error:', err);
-            } finally {
-                _isUploadingLens = false;
             }
+            return null;
         }
 
         const imagePreviewModal        = document.getElementById('image-preview-modal');
@@ -155,7 +108,7 @@
         }
 
         function closeImagePreviewModal() {
-            if (!imagePreviewModal) return;
+            if (!imagePreviewModal || imagePreviewModal.style.display === 'none') return;
             imagePreviewModal.style.display = 'none';
             imagePreviewModal.setAttribute('aria-hidden', 'true');
             if (searchInput) searchInput.focus();
@@ -169,12 +122,11 @@
             if (clearSearchBtn) clearSearchBtn.style.display = 'block';
             if (searchInput) {
                 searchInput.placeholder = 'Search or ask about this image... (Enter ↵)';
+                if (lensSearchBtn) lensSearchBtn.title = _pastedImageIsDirectUrl
+                    ? 'Search with Google Lens (Enter)'
+                    : 'Search with Google Lens using a temporary image host (Enter)';
                 if (typeof autoResizeSearchInput === 'function') autoResizeSearchInput();
-                searchInput.focus();
-                // Re-trigger focus across multiple delays to guarantee focus even after Windows OS flyout (Win+V) finishes closing
-                setTimeout(() => { if (_pastedImageDataUrl && searchInput) { searchInput.focus(); if (typeof autoResizeSearchInput === 'function') autoResizeSearchInput(); } }, 60);
-                setTimeout(() => { if (_pastedImageDataUrl && searchInput) { searchInput.focus(); if (typeof autoResizeSearchInput === 'function') autoResizeSearchInput(); } }, 180);
-                setTimeout(() => { if (_pastedImageDataUrl && searchInput) { searchInput.focus(); if (typeof autoResizeSearchInput === 'function') autoResizeSearchInput(); } }, 350);
+                searchInput.focus({ preventScroll: true });
             }
         }
 
@@ -182,14 +134,10 @@
             _pastedImageDataUrl = null;
             _pastedImageBlob = null;
             _pastedImageIsDirectUrl = false;
-            _uploadedLensUrl = null;
-            _isUploadingLens = false;
+            cancelImageSearch();
             closeImagePreviewModal();
             if (pastedImageChip) pastedImageChip.style.display = 'none';
             if (pastedImageThumb) pastedImageThumb.src = '';
-            if (lensSearchBtn) {
-                lensSearchBtn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M3 9V5a2 2 0 0 1 2-2h4M15 3h4a2 2 0 0 1 2 2v4M21 15v4a2 2 0 0 1-2 2h-4M9 21H5a2 2 0 0 1-2-2v-4"/></svg>';
-            }
             updateSearchPlaceholder();
             if (typeof autoResizeSearchInput === 'function') autoResizeSearchInput();
             if (clearSearchBtn && (!searchInput || !searchInput.value.trim())) {
@@ -199,101 +147,72 @@
         WO.clearPastedImage = clearPastedImage;
 
         async function executeGoogleLensSearch(inNewTab = false) {
-            if (!_pastedImageDataUrl) return;
+            if (!_pastedImageDataUrl || activeImageSearch) return;
+            const query = searchInput.value.trim();
+            let imageUrl = _pastedImageIsDirectUrl ? _pastedImageDataUrl : null;
+            let tab;
 
-            const queryText = (searchInput ? searchInput.value : '').trim();
-
-            // 1. Direct public image link already available
-            if (_pastedImageIsDirectUrl && _pastedImageDataUrl.startsWith('http')) {
-                let lensUrl = 'https://lens.google.com/uploadbyurl?url=' + encodeURIComponent(_pastedImageDataUrl);
-                if (queryText) {
-                    lensUrl += '&q=' + encodeURIComponent(queryText);
+            if (!imageUrl) {
+                const desktop = !('ontouchstart' in window) && !navigator.maxTouchPoints &&
+                    window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+                if (inNewTab || desktop) {
+                    tab = window.open('about:blank', '_blank');
+                    if (tab) tab.opener = null;
                 }
-                WO.openURLWithBrowser(lensUrl, inNewTab);
-                if (typeof window.showToast === 'function') {
-                    window.showToast('🔍 Searching with Google Lens...', 3000);
-                }
-                clearPastedImage();
-                if (searchInput) { searchInput.value = ''; searchInput.blur(); if (typeof autoResizeSearchInput === 'function') autoResizeSearchInput(); }
-                hideSuggestions();
-                return;
-            }
-
-            // 2. Wait up to 2.2s if background upload is still in flight
-            if (_isUploadingLens && !_uploadedLensUrl) {
-                if (lensSearchBtn) {
-                    lensSearchBtn.innerHTML = '<span class="lens-spinner"></span>';
-                }
-                let waited = 0;
-                while (_isUploadingLens && waited < 2200) {
-                    await new Promise(r => setTimeout(r, 100));
-                    waited += 100;
+                const search = { controller: new AbortController(), tab };
+                activeImageSearch = search;
+                lensSearchBtn?.setAttribute('aria-busy', 'true');
+                const blob = _pastedImageBlob || await fetch(_pastedImageDataUrl)
+                    .then(response => response.blob()).catch(() => null);
+                if (blob) imageUrl = await uploadImageForLens(blob, search.controller.signal);
+                if (activeImageSearch !== search) return;
+                activeImageSearch = null;
+                lensSearchBtn?.removeAttribute('aria-busy');
+                if (!imageUrl) {
+                    try {
+                        if (blob) navigator.clipboard?.write([new ClipboardItem({ [blob.type || 'image/png']: blob })]).catch(() => {});
+                    } catch {}
+                    window.showToast?.('The image could not be uploaded. Paste or select it in Google Lens.', 5000);
                 }
             }
 
-            // 3. Direct Google Lens Reverse Image Results via uploaded URL
-            if (_uploadedLensUrl) {
-                let lensUrl = 'https://lens.google.com/uploadbyurl?url=' + encodeURIComponent(_uploadedLensUrl);
-                if (queryText) {
-                    lensUrl += '&q=' + encodeURIComponent(queryText);
-                }
-                WO.openURLWithBrowser(lensUrl, inNewTab);
-                if (typeof window.showToast === 'function') {
-                    window.showToast('🔍 Opening Google Lens Visual Results...', 3000);
-                }
-                clearPastedImage();
-                if (searchInput) { searchInput.value = ''; searchInput.blur(); if (typeof autoResizeSearchInput === 'function') autoResizeSearchInput(); }
-                hideSuggestions();
-                return;
+            const lensUrl = new URL(imageUrl ? 'https://lens.google.com/uploadbyurl' : 'https://lens.google.com/');
+            if (imageUrl) lensUrl.searchParams.set('url', imageUrl);
+            if (query) lensUrl.searchParams.set('q', query);
+            if (tab && !tab.closed) tab.location.replace(lensUrl.href);
+            else if (!_pastedImageIsDirectUrl && (inNewTab || window.matchMedia('(hover: hover) and (pointer: fine)').matches)) {
+                window.showToast?.('Your Google Lens search is ready.', 12000, 'Open Lens', () => WO.openURLWithBrowser(lensUrl.href, true));
+            } else {
+                WO.openURLWithBrowser(lensUrl.href, inNewTab);
             }
-
-            // 4. Fallback if upload failed or offline: write to clipboard & open Google Lens
-            if (_pastedImageBlob && navigator.clipboard && window.ClipboardItem) {
-                try {
-                    navigator.clipboard.write([
-                        new ClipboardItem({ [_pastedImageBlob.type || 'image/png']: _pastedImageBlob })
-                    ]).catch(() => {});
-                } catch {}
-            }
-            let fallbackUrl = 'https://lens.google.com/';
-            if (queryText) {
-                fallbackUrl += '?q=' + encodeURIComponent(queryText);
-            }
-            WO.openURLWithBrowser(fallbackUrl, inNewTab);
-            if (typeof window.showToast === 'function') {
-                window.showToast('🔍 Google Lens opened! Press Ctrl+V in Google Lens to search your screenshot.', 4500);
-            }
-
             clearPastedImage();
-            if (searchInput) {
-                searchInput.value = '';
-                searchInput.blur();
-                if (typeof autoResizeSearchInput === 'function') autoResizeSearchInput();
-            }
+            searchInput.value = '';
+            searchInput.blur();
+            autoResizeSearchInput();
             hideSuggestions();
         }
 
         function processImageFile(file) {
             if (!file) return;
+            clearPastedImage();
             const reader = new FileReader();
-            reader.onload = function (ev) {
-                _pastedImageDataUrl = ev.target.result;
+            imageReader = reader;
+            reader.onload = () => {
+                if (imageReader !== reader) return;
+                imageReader = null;
+                _pastedImageDataUrl = reader.result;
                 _pastedImageBlob = file;
-                _pastedImageIsDirectUrl = false;
-                showPastedImageChip(_pastedImageDataUrl);
-                // Immediately upload in background so Google Lens direct URL is ready
-                uploadImageForLens(file);
+                showPastedImageChip(reader.result);
             };
             reader.readAsDataURL(file);
         }
 
         function processDirectImageUrl(url) {
             if (!url) return;
+            clearPastedImage();
             _pastedImageDataUrl = url;
-            _pastedImageBlob = null;
             _pastedImageIsDirectUrl = !url.startsWith('data:');
-            _uploadedLensUrl = _pastedImageIsDirectUrl ? url : null;
-            showPastedImageChip(_pastedImageDataUrl);
+            showPastedImageChip(url);
         }
 
         function handleSearchPaste(e) {
@@ -438,7 +357,10 @@
             searchSuggestions.style.width = Math.round(rect.width) + 'px';
         }
         window.addEventListener('resize', updateSuggestionsPosition, { passive: true });
-        window.addEventListener('scroll', updateSuggestionsPosition, { passive: true });
+        document.addEventListener('scroll', e => {
+            if (searchSuggestions.contains(e.target) || _searchBarWrapper?.contains(e.target)) return;
+            hideSuggestions();
+        }, { passive: true, capture: true });
 
         // ── Auto-expanding Multiline Search Input ─────────────────────────────
         function autoResizeSearchInput() {
@@ -494,6 +416,7 @@
 
         // ── Suggestion visibility helpers ─────────────────────────────────────
         function hideSuggestions() {
+            clearTimeout(_suggestionsTimer);
             searchSuggestions.style.display = 'none';
             searchSuggestions.innerHTML = '';
             WO.selectedSuggestionIndex = -1;
@@ -590,8 +513,9 @@
             searchSuggestions.style.display = 'block';
         }
 
-        // ── History suggestion (empty-input focus) ────────────────────────────
+        // ── Recent searches ──────────────────────────────────────────────────
         function renderHistorySuggestions() {
+            if (_pastedImageDataUrl || searchInput.value.trim()) return;
             const history = loadHistory();
             if (!history.length) { hideSuggestions(); return; }
             WO.currentSuggestions = history.slice(0, 5);
@@ -608,17 +532,14 @@
             searchSuggestions.style.display = 'block';
         }
 
+        WO.showSearchHistory = renderHistorySuggestions;
+
         // ── Hybrid: main entry point for showing suggestions ──────────────────
         function showSuggestions(query) {
             if (_pastedImageDataUrl) { hideSuggestions(); return; }
             const nq = WO.normalizeSearchQuery(query);
 
-            // Empty input → show history (or nothing)
-            if (!nq) {
-                WO.currentKeywordSuggestions = [];
-                renderHistorySuggestions();
-                return;
-            }
+            if (!nq) { hideSuggestions(); return; }
 
             // Trailing space → user wants Google search, hide suggestions
             if (query !== query.trimEnd()) {
@@ -825,7 +746,6 @@
         }
 
         // ── Input event (Snappy instant filtering) ───────────────────────────
-        let _searchRenderRaf = null;
         let _suggestionsTimer = null;
         searchInput.addEventListener('input', e => {
             if (typeof autoResizeSearchInput === 'function') autoResizeSearchInput();
@@ -836,14 +756,17 @@
             // Smooth debounce for dropdown suggestions (35ms)
             clearTimeout(_suggestionsTimer);
             _suggestionsTimer = setTimeout(() => {
-                showSuggestions(q);
+                if (document.activeElement === searchInput) showSuggestions(q);
             }, 35);
         });
 
 
         searchInput.addEventListener('focus', () => {
             if (typeof autoResizeSearchInput === 'function') autoResizeSearchInput();
-            showSuggestions(searchInput.value);
+            if (searchInput.value.trim()) showSuggestions(searchInput.value);
+        });
+        searchInput.addEventListener('click', () => {
+            renderHistorySuggestions();
         });
 
         // ── Keyboard navigation ───────────────────────────────────────────────
@@ -888,10 +811,20 @@
             const hasGoogle = WO.currentSuggestions && WO.currentSuggestions.length > 0;
 
             if (e.key === 'ArrowDown') {
+                if (!hasKW && !hasGoogle && !searchInput.value.trim() && !_pastedImageDataUrl) {
+                    renderHistorySuggestions();
+                    if (!WO.currentSuggestions.length) return;
+                    WO.selectedSuggestionIndex = 0;
+                    updateSelectedSuggestion();
+                    e.preventDefault();
+                    return;
+                }
+                if (!hasKW && !hasGoogle) return;
                 e.preventDefault();
                 if (hasKW) { WO.selectedKeywordSuggestionIndex = Math.min(WO.selectedKeywordSuggestionIndex + 1, WO.currentKeywordSuggestions.length - 1); updateSelectedKeywordSuggestion(); }
                 else if (hasGoogle) { WO.selectedSuggestionIndex = Math.min(WO.selectedSuggestionIndex + 1, WO.currentSuggestions.length - 1); updateSelectedSuggestion(); }
             } else if (e.key === 'ArrowUp') {
+                if (!hasKW && !hasGoogle) return;
                 e.preventDefault();
                 if (hasKW) { WO.selectedKeywordSuggestionIndex = Math.max(WO.selectedKeywordSuggestionIndex - 1, 0); updateSelectedKeywordSuggestion(); }
                 else if (hasGoogle) { WO.selectedSuggestionIndex = Math.max(WO.selectedSuggestionIndex - 1, -1); updateSelectedSuggestion(); }
@@ -1066,7 +999,7 @@
             if (delBtn) {
                 e.stopPropagation();
                 const q = delBtn.dataset.query;
-                if (q) { deleteHistoryItem(q); showSuggestions(searchInput.value); }
+                if (q) { deleteHistoryItem(q); renderHistorySuggestions(); }
                 return;
             }
             const item = e.target.closest('.suggestion-item');
@@ -1078,9 +1011,9 @@
             if (item) handleSuggestionAuxClick(item, e);
         });
 
-        document.addEventListener('click', e => {
-            if (_searchBarWrapper && !_searchBarWrapper.contains(e.target) && !searchSuggestions.contains(e.target)) hideSuggestions();
-        });
+        document.addEventListener('pointerdown', e => {
+            if (!_searchBarWrapper?.contains(e.target) && !searchSuggestions.contains(e.target)) hideSuggestions();
+        }, true);
 
         // ── Auto-collapse on mouse leave ──────────────────────────────────────
         // Jab mouse cursor searchbar ya suggestions dropdown se bahar jaye,
@@ -1110,26 +1043,8 @@
             searchSuggestions.addEventListener('mouseleave', scheduleHide);
         }
 
-        // Also hide on input blur when mouse is outside the container
-        searchInput.addEventListener('blur', () => {
-            _mouseLeaveTimer = setTimeout(() => {
-                // If focus went somewhere outside the search area, hide suggestions
-                if ((!_searchContainer || !_searchContainer.contains(document.activeElement)) &&
-                    (!searchSuggestions || !searchSuggestions.contains(document.activeElement))) {
-                    hideSuggestions();
-                }
-            }, 200);
-        });
-
-        // Hide history (but not keyword suggestions) when hovering over group cards
-        document.addEventListener('mouseover', (e) => {
-            if (e.target.closest('.group-card')) {
-                // If search input is empty, it means History is showing
-                if (searchInput.value.trim() === '') {
-                    hideSuggestions();
-                    searchInput.blur();
-                }
-            }
+        searchInput.addEventListener('blur', e => {
+            if (!searchSuggestions.contains(e.relatedTarget)) hideSuggestions();
         });
 
         // ── Global & Search Bar Image Listeners ──────────────────────
@@ -1265,7 +1180,7 @@
             });
         }
 
-        // Global Keydown: Enter anywhere immediately searches image; Escape closes modal
+        // Keyboard shortcuts for an attached image.
         document.addEventListener('keydown', e => {
             // 1. Escape key closes preview modal
             if (e.key === 'Escape' && imagePreviewModal && imagePreviewModal.style.display !== 'none') {
@@ -1275,11 +1190,12 @@
             }
 
             // 2. Enter key anywhere searches with Google Lens when image is attached!
-            if (e.key === 'Enter' && _pastedImageDataUrl) {
+            if (!e.defaultPrevented && e.key === 'Enter' && _pastedImageDataUrl) {
                 const active = document.activeElement;
                 const tag = (active && active.tagName || '').toLowerCase();
-                // Only skip if user is actively typing in another input/textarea (like rename modal)
-                if (active && active !== searchInput && (tag === 'input' || tag === 'textarea' || active.isContentEditable)) {
+                if (document.querySelector('.modal-container.visible, #preferences-dialog[open]')) return;
+                if (active && active !== searchInput && (tag === 'textarea' ||
+                    active.closest('input, select, button, a[href], [contenteditable="true"]'))) {
                     return;
                 }
                 e.preventDefault();

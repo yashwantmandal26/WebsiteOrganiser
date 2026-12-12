@@ -116,10 +116,7 @@
         try {
             await waitForFirebase(3500);
             const changed = await WO.loadGroups();
-            if (changed || !hadCachedData || WO.groups.length === 0) {
-                if (WO.groups.length === 0) {
-                    WO.groups = JSON.parse(JSON.stringify(WO.DEFAULT_GROUPS));
-                }
+            if (changed || !hadCachedData) {
                 WO.renderGroups();
             }
             WO.hideLoading();

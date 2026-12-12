@@ -22,7 +22,8 @@
 
     const _wrapSnap = (snap) => ({
         exists: typeof snap.exists === 'function' ? snap.exists() : snap.exists,
-        data: typeof snap.data === 'function' ? snap.data.bind(snap) : () => snap.data
+        data: typeof snap.data === 'function' ? snap.data.bind(snap) : () => snap.data,
+        metadata: snap.metadata
     });
 
     const _makeRef = (col, docName) => {
@@ -319,13 +320,14 @@
     };
     WO.saveLocalDataBackupNow = _doSaveLocalDataBackup; // synchronous version for critical paths
 
-    WO.applyLocalDataBackup = function (backup) {
-        if (!backup || !Array.isArray(backup.groups) || backup.groups.length === 0) return false;
+    WO.applyLocalDataBackup = function (backup, recordBaseline = true) {
+        if (!backup || !Array.isArray(backup.groups)) return false;
         const backupGroups = cloneForStorage(backup.groups, []);
         backupGroups.forEach(g => { if (g.clickCounts) delete g.clickCounts; if (!Array.isArray(g.keywords)) g.keywords = []; });
         const validGroups = backupGroups.filter(g => g && typeof g.name === 'string' && Array.isArray(g.keywords));
-        if (validGroups.length === 0) return false;
+        if (backupGroups.length && !validGroups.length) return false;
         WO.groups = validGroups;
+        if (recordBaseline) lastPresentedGroups = cloneForStorage(WO.groups, []);
         if (backup.globalClickCounts)   WO.globalClickCounts   = cloneForStorage(backup.globalClickCounts, {});
         if (backup.keywordDescriptions) WO.keywordDescriptions = cloneForStorage(backup.keywordDescriptions, {});
         if (backup.keywordAddedAt)      WO.keywordAddedAt      = cloneForStorage(backup.keywordAddedAt, {});
@@ -440,30 +442,271 @@
     };
 
     // ─── Firestore Save / Load ────────────────────────────────────────────────
-    WO.saveGroups = async function () {
-        console.log('saveGroups called, groups count:', WO.groups.length);
-        WO.saveLocalDataBackup();
-        WO.ensureStableBookmarkIds();
-        WO.setSyncStatus('pending');
+    const pendingPrefix = 'wo_pending_change_';
+    const pendingChanges = new Map();
+    const persistedChanges = new Set();
+    let lastPresentedGroups = null;
+    let missingCloudGroups = false;
+    let flushPromise = null;
+
+    function readPendingChanges() {
         try {
-            await WO.groupsRef.set({ data: WO.groups, updatedAt: WO.firestoreFieldValue.serverTimestamp() });
-            console.log('Firestore save successful');
-            WO.setSyncStatus('saved');
-            return true;
-        } catch (error) {
-            console.error('Firestore save failed:', error);
-            if (typeof window.showToast === 'function') {
-                window.showToast('Saved on this device. Cloud sync failed: ' + (error.message || error), 5000);
+            for (const key of persistedChanges) {
+                if (localStorage.getItem(key) !== null) continue;
+                pendingChanges.delete(key);
+                persistedChanges.delete(key);
             }
-            WO.setSyncStatus('error', error);
-            throw error;
+            for (const key of Object.keys(localStorage)) {
+                if (!key.startsWith(pendingPrefix) || pendingChanges.has(key)) continue;
+                try {
+                    const change = JSON.parse(localStorage.getItem(key));
+                    if (change?.type) {
+                        pendingChanges.set(key, change);
+                        persistedChanges.add(key);
+                    }
+                } catch {}
+            }
+        } catch {}
+    }
+    readPendingChanges();
+    window.addEventListener('storage', event => {
+        if (event.key?.startsWith(pendingPrefix)) readPendingChanges();
+    });
+
+    function enqueueChange(change) {
+        const key = pendingPrefix + WO.createBookmarkId();
+        change.createdAt = performance.timeOrigin + performance.now();
+        pendingChanges.set(key, change);
+        try {
+            localStorage.setItem(key, JSON.stringify(change));
+            persistedChanges.add(key);
+        } catch {}
+        WO.saveLocalDataBackupNow();
+        WO.setSyncStatus('pending');
+    }
+
+    function orderedChanges() {
+        return [...pendingChanges].sort((a, b) => a[1].createdAt - b[1].createdAt);
+    }
+
+    function applyContribution(groups, change) {
+        const index = groups.findIndex(group => normalizeOrderKey(group.name) === normalizeOrderKey(change.groupName));
+        if (change.type === 'group') {
+            if (index >= 0) return null;
+            groups.push({ name: change.groupName, keywords: [], keywordIds: [], keywordTags: {}, trash: [] });
+            return -1;
         }
+
+        const normalizeKeyword = keyword => keyword.trim().toLowerCase().replace(/^https?:\/\//, '')
+            .replace(/^www\./, '').replace(/\/$/, '');
+        const target = normalizeKeyword(change.keyword);
+        if (groups.some(group => group.keywords.some(keyword => normalizeKeyword(keyword) === target))) return null;
+        if (index === -1) throw new Error('The destination group was removed. Your change is still saved on this device.');
+        groups[index].keywords.push(change.keyword);
+        return index;
+    }
+
+    const metadataFields = {
+        clickCounts: 'globalClickCounts',
+        keywordDescriptions: 'keywordDescriptions',
+        keywordAddedAt: 'keywordAddedAt',
+        keywordDeletedStatus: 'keywordDeletedStatus'
     };
 
-    WO.syncAndSaveGroups = async function () {
+    function overlayPendingMetadata() {
+        for (const [, change] of orderedChanges()) {
+            if (change.type === 'comment') {
+                Object.assign(WO.keywordDescriptions, change.fields);
+            } else if (change.type === 'bookmark') {
+                const key = WO.getKeywordEncodedKey(change.keyword);
+                WO.keywordAddedAt[key] = change.addedAt;
+                if (change.description) WO.keywordDescriptions[key] = change.description;
+            } else if (change.type === 'deletion-status') {
+                if (change.isDeleted) WO.keywordDeletedStatus[change.key] = true;
+                else delete WO.keywordDeletedStatus[change.key];
+            } else if (change.metadata) {
+                for (const [document, property] of Object.entries(metadataFields)) {
+                    WO[property] = cloneForStorage(change.metadata[document], {});
+                }
+            }
+        }
+    }
+
+    function displayCloudGroups(rawGroups) {
+        let groups = cloneForStorage(rawGroups, []);
+        for (const [, change] of orderedChanges()) {
+            if (change.type === 'replace') {
+                groups = cloneForStorage(change.data, []);
+            } else if (change.type === 'group' || change.type === 'bookmark') {
+                try { applyContribution(groups, change); }
+                catch { return false; } // The device copy still has the original destination.
+            }
+        }
+        groups.forEach(group => { delete group.clickCounts; });
+        const previous = JSON.stringify(WO.groups);
+        WO.groups = groups;
+        overlayPendingMetadata();
+        WO.migrateMetadataToStableIds();
+        lastPresentedGroups = cloneForStorage(WO.groups, []);
+        return previous !== JSON.stringify(WO.groups);
+    }
+
+    function comparableGroups(data) {
+        const groups = cloneForStorage(data, []);
+        groups.forEach(group => { delete group.clickCounts; });
+        WO.ensureStableBookmarkIds(groups);
+        return JSON.stringify(groups, (_, value) => {
+            if (!value || Array.isArray(value) || typeof value !== 'object') return value;
+            return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+        });
+    }
+
+    function mergeAdminGroups(shared, change) {
+        if (!Array.isArray(shared)) return change.data;
+        if (comparableGroups(shared) === comparableGroups(change.base)) return change.data;
+
+        const byName = groups => new Map(groups.map(group => [normalizeOrderKey(group.name), group]));
+        const sameGroup = (first, second) => first === second ||
+            (first && second && comparableGroups([first]) === comparableGroups([second]));
+        const base = byName(change.base);
+        const local = byName(change.data);
+        const remote = byName(shared);
+
+        for (const name of new Set([...base.keys(), ...local.keys()])) {
+            const original = base.get(name);
+            const edited = local.get(name);
+            const current = remote.get(name);
+            if (sameGroup(edited, original) || sameGroup(edited, current)) continue;
+            if (!sameGroup(current, original)) {
+                throw new Error('This group changed on another device. Your edit is still saved here.');
+            }
+            if (edited) remote.set(name, edited);
+            else remote.delete(name);
+        }
+        const order = new Set([...local.keys(), ...remote.keys()]);
+        return [...order].filter(name => remote.has(name)).map(name => remote.get(name));
+    }
+
+    async function writePendingChanges() {
+        const firebase = window.firebaseModular;
+        const runTransaction = firebase.runTransaction ||
+            (await import('https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js')).runTransaction;
+        const groupsRef = firebase.doc(window.db, 'sharedData', 'groups');
+        const metadataRef = name => firebase.doc(window.db, 'sharedData', name);
+        let updatedGroups;
+
+        if (missingCloudGroups && WO.adminLoggedIn) {
+            const defaults = cloneForStorage(WO.DEFAULT_GROUPS, []);
+            WO.ensureStableBookmarkIds(defaults);
+            await runTransaction(window.db, async transaction => {
+                const snapshot = await transaction.get(groupsRef);
+                if (!snapshot.exists()) transaction.set(groupsRef, { data: defaults, updatedAt: firebase.serverTimestamp() });
+            });
+            missingCloudGroups = false;
+        }
+
+        while (pendingChanges.size) {
+            const nextChange = orderedChanges()[0];
+            const [key, change] = nextChange;
+            if ((change.type === 'replace' || change.type === 'deletion-status') && !WO.adminLoggedIn) break;
+
+            const writtenGroups = await runTransaction(window.db, async transaction => {
+                if (change.type === 'comment') {
+                    transaction.set(metadataRef('keywordDescriptions'), change.fields, { merge: true });
+                    return null;
+                }
+                if (change.type === 'deletion-status') {
+                    transaction.set(metadataRef('keywordDeletedStatus'),
+                        { [change.key]: change.isDeleted ? true : firebase.deleteField() }, { merge: true });
+                    return null;
+                }
+                const snapshot = await transaction.get(groupsRef);
+                const data = snapshot.exists() ? snapshot.data().data : null;
+                if (change.type === 'replace') {
+                    const merged = mergeAdminGroups(data, change);
+                    transaction.set(groupsRef, { data: merged, updatedAt: firebase.serverTimestamp() });
+                    for (const [name, fields] of Object.entries(change.metadata || {})) {
+                        transaction.set(metadataRef(name), fields);
+                    }
+                    return merged;
+                }
+                if (!Array.isArray(data)) throw new Error('The shared bookmark list has not been initialized yet.');
+                const index = applyContribution(data, change);
+                if (index === null) return data;
+                transaction.set(groupsRef, {
+                    data, updatedAt: firebase.serverTimestamp(), contributionIndex: index
+                }, { merge: true });
+                if (change.type === 'bookmark') {
+                    const group = data[index];
+                    const id = legacyBookmarkId(group, change.keyword, group.keywords.length - 1);
+                    const name = WO.getKeywordEncodedKey(change.keyword);
+                    const useLegacyKey = name.length <= 1500 && !/^__.*__$/.test(name);
+                    const added = useLegacyKey ? { [id]: change.addedAt, [name]: change.addedAt } : { [id]: change.addedAt };
+                    transaction.set(metadataRef('keywordAddedAt'), added, { merge: true });
+                    if (change.description) {
+                        const comment = useLegacyKey ? { [id]: change.description, [name]: change.description } : { [id]: change.description };
+                        transaction.set(metadataRef('keywordDescriptions'), comment, { merge: true });
+                    }
+                }
+                return data;
+            });
+
+            if (writtenGroups) {
+                // Keep local metadata until the Firestore metadata listeners receive the committed values.
+                overlayPendingMetadata();
+                updatedGroups = writtenGroups;
+            }
+            pendingChanges.delete(key);
+            try { localStorage.removeItem(key); } catch {}
+            persistedChanges.delete(key);
+        }
+        if (updatedGroups && displayCloudGroups(updatedGroups)) WO.debouncedSnapshotRender();
+        WO.saveLocalDataBackupNow();
+    }
+
+    WO.syncPendingChanges = function () {
+        if (flushPromise) return flushPromise;
+        if (!pendingChanges.size && !(missingCloudGroups && WO.adminLoggedIn)) return Promise.resolve(true);
+        if (!_isCloudSyncEnabled() || navigator.onLine === false) {
+            WO.setSyncStatus('pending');
+            return Promise.resolve(false);
+        }
+        WO.setSyncStatus('pending');
         WO.isSavingGroups = true;
-        try { await WO.saveGroups(); }
-        finally { WO.isSavingGroups = false; }
+        const flush = () => {
+            readPendingChanges();
+            if (pendingChanges.size || (missingCloudGroups && WO.adminLoggedIn)) return writePendingChanges();
+        };
+        const write = navigator.locks
+            ? navigator.locks.request('websiteorganiser-sync', flush)
+            : Promise.resolve().then(flush);
+        flushPromise = write.then(() => {
+            WO.setSyncStatus(pendingChanges.size ? 'pending' : 'saved');
+            return !pendingChanges.size;
+        }, error => {
+            console.warn('Cloud sync deferred:', error);
+            WO.setSyncStatus('error', error);
+            const message = error.code ? 'Saved on this device. Cloud sync is pending.' : error.message;
+            window.showToast?.(message, 5000, 'Retry', () => WO.syncPendingChanges().catch(() => {}));
+            throw error;
+        }).finally(() => {
+            WO.isSavingGroups = false;
+            flushPromise = null;
+        });
+        return flushPromise;
+    };
+
+    WO.syncAndSaveGroups = function (contribution, { includeMetadata = false } = {}) {
+        WO.ensureStableBookmarkIds();
+        const groups = cloneForStorage(WO.groups, []);
+        const change = contribution || { type: 'replace', base: lastPresentedGroups || WO.DEFAULT_GROUPS, data: groups };
+        if (includeMetadata) {
+            change.metadata = Object.fromEntries(Object.entries(metadataFields).map(([doc, property]) =>
+                [doc, cloneForStorage(WO[property], {})]));
+        }
+        enqueueChange(change);
+        lastPresentedGroups = groups;
+        return WO.syncPendingChanges();
     };
 
     WO.loadGroups = async function () {
@@ -490,35 +733,18 @@
                 const n = deletedStatusDoc.data() || {};
                 if (shallowObjectChanged(WO.keywordDeletedStatus, n)) { WO.keywordDeletedStatus = n; changed = true; }
             }
-            if (groupsDoc.exists && Array.isArray(groupsDoc.data().data) && groupsDoc.data().data.length > 0) {
-                const newGroups = groupsDoc.data().data;
-                newGroups.forEach(g => { if (g.clickCounts) delete g.clickCounts; });
-                if (JSON.stringify(newGroups) !== JSON.stringify(WO.groups)) { WO.groups = newGroups; changed = true; }
-                WO.migrateMetadataToStableIds();
-            } else {
-                // groupsDoc NOT exist — transient failure, offline mode, or file:// protocol.
-                // NEVER call saveGroups() here — it would overwrite real data during a quota blip.
-                const backup = WO.loadLocalDataBackup();
-                const backupRestored = WO.applyLocalDataBackup(backup);
-                if (!backupRestored) {
-                    WO.groups = JSON.parse(JSON.stringify(WO.DEFAULT_GROUPS || []));
-                    if (WO.DEFAULT_CLICK_COUNTS && Object.keys(WO.globalClickCounts).length === 0) {
-                        WO.globalClickCounts = JSON.parse(JSON.stringify(WO.DEFAULT_CLICK_COUNTS));
-                    }
-                    if (WO.DEFAULT_KEYWORD_DESCRIPTIONS && Object.keys(WO.keywordDescriptions).length === 0) {
-                        WO.keywordDescriptions = JSON.parse(JSON.stringify(WO.DEFAULT_KEYWORD_DESCRIPTIONS));
-                    }
-                    if (WO.DEFAULT_KEYWORD_ADDED_AT && Object.keys(WO.keywordAddedAt).length === 0) {
-                        WO.keywordAddedAt = JSON.parse(JSON.stringify(WO.DEFAULT_KEYWORD_ADDED_AT));
-                    }
-                }
-                const isFromCache = groupsDoc.metadata && groupsDoc.metadata.fromCache;
-                if (!groupsDoc.exists && !isFromCache && !backupRestored && typeof window.db !== 'undefined' && window.db) {
-                    // Genuine fresh install with connected DB — seed Firestore after short delay
-                    setTimeout(() => WO.saveGroups(), 2000);
-                }
+            if (groupsDoc.exists && Array.isArray(groupsDoc.data().data)) {
+                missingCloudGroups = false;
+                changed = displayCloudGroups(groupsDoc.data().data) || changed;
+            } else if (WO.groups.length === 0 && !WO.loadLocalDataBackup()) {
+                WO.groups = cloneForStorage(WO.DEFAULT_GROUPS, []);
                 changed = true;
             }
+            if (!groupsDoc.exists && groupsDoc.metadata?.fromCache === false && _isCloudSyncEnabled()) {
+                missingCloudGroups = true;
+            }
+            overlayPendingMetadata();
+            WO.syncPendingChanges().catch(() => {});
             WO.saveLocalDataBackup();
             return changed;
         } catch (error) {
@@ -557,18 +783,18 @@
         if (WO.realtimeSyncActive) return;
         WO.realtimeSyncActive = true;
 
+        let firstGroupsSnapshot = true;
         WO.groupsRef.onSnapshot((doc) => {
-            if (doc.exists) {
-                const data = doc.data();
-                if (data && Array.isArray(data.data)) {
-                    if (WO.isSavingGroups) { console.log('Skipping snapshot — save in progress'); return; }
-                    if (!document.body.classList.contains('is-zooming') && JSON.stringify(data.data) !== JSON.stringify(WO.groups)) {
-                        WO.groups = data.data;
-                        WO.migrateMetadataToStableIds();
-                        WO.saveLocalDataBackup();
-                        WO.debouncedSnapshotRender();
-                    }
-                }
+            if (doc.exists && Array.isArray(doc.data().data)) {
+                missingCloudGroups = false;
+                if (displayCloudGroups(doc.data().data)) WO.debouncedSnapshotRender();
+                WO.saveLocalDataBackup();
+            } else if (!doc.metadata?.fromCache) {
+                missingCloudGroups = true;
+            }
+            if (firstGroupsSnapshot && !doc.metadata?.fromCache) {
+                firstGroupsSnapshot = false;
+                WO.syncPendingChanges().catch(() => {});
             }
         }, (e) => console.warn('Groups snapshot error:', e));
 
@@ -577,6 +803,7 @@
                 const n = doc.data() || {};
                 if (shallowObjectChanged(WO.globalClickCounts, n)) {
                     WO.globalClickCounts = n;
+                    overlayPendingMetadata();
                     WO.migrateMetadataToStableIds();
                     WO.saveLocalDataBackup();
                     WO.debouncedSnapshotRender();
@@ -589,6 +816,7 @@
                 const n = doc.data() || {};
                 if (shallowObjectChanged(WO.keywordDescriptions, n)) {
                     WO.keywordDescriptions = n;
+                    overlayPendingMetadata();
                     WO.migrateMetadataToStableIds();
                     WO.saveLocalDataBackup();
                     WO.debouncedSnapshotRender();
@@ -599,14 +827,14 @@
         WO.keywordAddedAtRef.onSnapshot((doc) => {
             if (doc.exists) {
                 const n = doc.data() || {};
-                if (shallowObjectChanged(WO.keywordAddedAt, n)) { WO.keywordAddedAt = n; WO.saveLocalDataBackup(); WO.debouncedSnapshotRender(); }
+            if (shallowObjectChanged(WO.keywordAddedAt, n)) { WO.keywordAddedAt = n; overlayPendingMetadata(); WO.saveLocalDataBackup(); WO.debouncedSnapshotRender(); }
             }
         }, (e) => console.warn('AddedAt snapshot error:', e));
 
         WO.deletedStatusRef.onSnapshot((doc) => {
             if (doc.exists) {
                 const n = doc.data() || {};
-                if (shallowObjectChanged(WO.keywordDeletedStatus, n)) { WO.keywordDeletedStatus = n; WO.saveLocalDataBackup(); WO.debouncedSnapshotRender(); }
+            if (shallowObjectChanged(WO.keywordDeletedStatus, n)) { WO.keywordDeletedStatus = n; overlayPendingMetadata(); WO.saveLocalDataBackup(); WO.debouncedSnapshotRender(); }
             }
         }, (e) => console.warn('DeletedStatus snapshot error:', e));
     };
@@ -631,23 +859,6 @@
         return t !== null && (Date.now() - t) <= WO.NEW_BADGE_DURATION_MS;
     };
 
-    WO.saveKeywordAddedAt = async function (keyword, timestamp = Date.now(), metadataKey) {
-        if (!keyword) return;
-        const ek = metadataKey || WO.getKeywordEncodedKey(keyword);
-        const legacyKey = WO.getKeywordEncodedKey(keyword);
-        WO.keywordAddedAt[ek] = timestamp;
-        if (legacyKey && legacyKey !== ek) {
-            WO.keywordAddedAt[legacyKey] = timestamp;
-        }
-        WO.saveLocalDataBackup();
-        try {
-            const payload = { [ek]: timestamp };
-            if (legacyKey && legacyKey !== ek) payload[legacyKey] = timestamp;
-            await WO.keywordAddedAtRef.set(payload, { merge: true });
-        }
-        catch (e) { console.error('Failed to save keyword timestamp:', e); }
-    };
-
     WO.saveKeywordDescription = async function (keyword, description, metadataKey) {
         if (!keyword) return;
         const legacyKey = WO.getKeywordEncodedKey(keyword);
@@ -656,31 +867,25 @@
         if (legacyKey && legacyKey !== ek) {
             WO.keywordDescriptions[legacyKey] = description;
         }
-        WO.saveLocalDataBackup();
-        try {
-            const payload = { [ek]: description };
-            if (legacyKey && legacyKey !== ek) payload[legacyKey] = description;
-            await WO.descriptionsRef.set(payload, { merge: true });
+        const fields = { [ek]: description };
+        if (legacyKey && legacyKey !== ek && legacyKey.length <= 1500 && !/^__.*__$/.test(legacyKey)) {
+            fields[legacyKey] = description;
         }
-        catch (e) { console.error('Failed to save keyword description:', e); }
+        enqueueChange({ type: 'comment', fields });
+        await WO.syncPendingChanges().catch(() => {});
+
     };
 
     WO.saveKeywordDeletedStatus = async function (keyword, isDeleted, metadataKey) {
-        if (!keyword) return;
+        if (!keyword || !WO.adminLoggedIn) return;
         const ek = metadataKey || WO.getKeywordEncodedKey(keyword);
         if (isDeleted) {
             WO.keywordDeletedStatus[ek] = true;
         } else {
             delete WO.keywordDeletedStatus[ek];
         }
-        WO.saveLocalDataBackup();
-        try {
-            if (isDeleted) {
-                await WO.deletedStatusRef.set({ [ek]: true }, { merge: true });
-            } else {
-                await WO.deletedStatusRef.update({ [ek]: WO.firestoreFieldValue.delete() });
-            }
-        } catch (e) { console.error('Failed to sync deleted status:', e); }
+        enqueueChange({ type: 'deletion-status', key: ek, isDeleted });
+        await WO.syncPendingChanges().catch(() => {});
     };
 
     const _clickDebounce = new Map();
@@ -754,7 +959,7 @@
     WO.pendingSync = false;
     window.addEventListener('online', () => {
         if (WO.pendingSync) {
-            WO.syncAndSaveGroups().catch(() => {});
+            WO.syncPendingChanges().catch(() => {});
         }
     });
 
@@ -821,7 +1026,7 @@
     };
 
     document.addEventListener('click', e => {
-        if (e.target.closest('#sync-status') && WO.syncStatus === 'error') WO.syncAndSaveGroups().catch(() => {});
+        if (e.target.closest('#sync-status') && WO.syncStatus === 'error') WO.syncPendingChanges().catch(() => {});
     });
 
 })(window.WO);
