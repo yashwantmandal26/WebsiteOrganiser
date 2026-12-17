@@ -1066,6 +1066,29 @@ html[data-theme="light"] .search-suggestions {
   opacity: 0.85;
 }
 
+.suggestion-item.is-removing,
+.suggestion-item.is-removing:hover,
+.suggestion-item.is-removing.selected {
+  pointer-events: none;
+  overflow: hidden;
+  transform: translateX(24px) scale(0.96) !important;
+  opacity: 0 !important;
+  max-height: 0 !important;
+  min-height: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  border-bottom-color: transparent !important;
+  transition:
+    transform 0.22s cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 0.18s ease,
+    max-height 0.24s cubic-bezier(0.4, 0, 0.2, 1),
+    min-height 0.24s cubic-bezier(0.4, 0, 0.2, 1),
+    padding 0.24s cubic-bezier(0.4, 0, 0.2, 1),
+    margin 0.24s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
 .suggestion-clear-all {
   border-top: 1px solid var(--card-border);
   opacity: 0.65;

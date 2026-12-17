@@ -18,7 +18,7 @@ function startServer() {
             res.end('// The smoke test supplies a simulated cloud service.');
             return;
         }
-        if (!/^\/(?:index\.html|bundle\.min\.(?:js|css)|manifest\.json|sw\.js|icon-\d+\.png|(?:media|fonts)\/[\w./-]+)$/.test(name) ||
+        if (!/^\/(?:index\.html|bundle\.min\.(?:js|css)|manifest\.json|sites\.json|sw\.js|icon-\d+\.png|(?:media|fonts)\/[\w./-]+)$/.test(name) ||
             name.includes('..')) {
             res.writeHead(404).end();
             return;
@@ -181,6 +181,69 @@ async function main() {
         await page.keyboard.press('Enter');
         assert.equal(await isHistoryVisible(), false);
         console.log('Search history stays closed on page load, scroll, and bookmark clicks, and opens through search.');
+
+        const deepAmazonUrl = 'https://www.amazon.com/Apple-iPhone-15/dp/B0CHX2F5QT?ref=test';
+        await page.click(search);
+        await page.$eval(search, (el, value) => {
+            el.value = value;
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+        }, deepAmazonUrl);
+        await page.keyboard.press('Enter');
+        assert.equal(await page.evaluate(() => openedLinks.at(-1)), deepAmazonUrl);
+        await page.click(search);
+        await page.waitForSelector('#search-suggestions .suggestion-item[data-query]', { visible: true });
+        const linkHistoryCheck = await page.evaluate(() => {
+            const item = document.querySelector('#search-suggestions .suggestion-item[data-query]');
+            const text = item?.querySelector('.suggestion-text')?.textContent || '';
+            const favicon = item?.querySelector('img.suggestion-favicon')?.getAttribute('src') || '';
+            const stored = JSON.parse(localStorage.getItem('googleSearchHistory') || '[]');
+            return { text, favicon, query: item?.dataset.query || '', storedFirst: stored[0] };
+        });
+        assert.equal(linkHistoryCheck.text, 'Amazon');
+        assert.equal(linkHistoryCheck.query, deepAmazonUrl);
+        assert(linkHistoryCheck.favicon.includes('amazon.com'));
+        assert.equal(linkHistoryCheck.storedFirst?.title, 'Amazon');
+        assert(linkHistoryCheck.storedFirst?.favicon?.includes('amazon.com'));
+        await page.click('#search-suggestions .suggestion-item[data-query]');
+        assert.equal(await page.evaluate(() => openedLinks.at(-1)), deepAmazonUrl);
+        console.log('Pasted website links save to search history with proper name and favicon.');
+
+        await page.click(search);
+        await page.waitForSelector('#search-suggestions .suggestion-delete-btn');
+        await page.$eval('#search-suggestions .suggestion-delete-btn', btn => btn.click());
+        assert.equal(await page.evaluate(() =>
+            document.querySelector('#search-suggestions .suggestion-item[data-query]')?.classList.contains('is-removing')
+        ), true);
+        await page.waitForFunction(() =>
+            document.querySelectorAll('#search-suggestions .suggestion-item[data-query]').length === 1
+        );
+        await page.keyboard.press('Escape');
+        console.log('Removing a search history item plays the visual removal transition before removing the row.');
+
+        const hoverSoundChecks = await page.evaluate(() => {
+            let calls = 0;
+            const orig = WO.playHoverSound;
+            WO.playHoverSound = (...args) => { calls++; return orig.apply(WO, args); };
+            const container = document.getElementById('groups-container');
+            const tile = container.querySelector('.keyword-grid-preview-item');
+            const icon = tile.querySelector('.keyword-grid-icon');
+            const text = tile.querySelector('.keyword-grid-text');
+            const counter = tile.querySelector('.keyword-click-counter');
+            tile.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+            icon?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+            text?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+            counter?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+            const withinTileCalls = calls;
+            tile.closest('.group-card').dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+            const afterLeaveCalls = calls;
+            tile.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+            const reenterCalls = calls;
+            container.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+            WO.playHoverSound = orig;
+            return { withinTileCalls, afterLeaveCalls, reenterCalls };
+        });
+        assert.deepEqual(hoverSoundChecks, { withinTileCalls: 1, afterLeaveCalls: 1, reenterCalls: 2 });
+        console.log('Tile hover sound plays once on entry, not while moving inside or leaving.');
 
         await page.click('#preferences-button');
         await page.waitForSelector('#preferences-dialog[open]');

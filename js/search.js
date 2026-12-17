@@ -392,24 +392,82 @@
         window.addEventListener('resize', autoResizeSearchInput, { passive: true });
 
         // ── History Helpers ───────────────────────────────────────────────────
+        function normalizeHistoryEntry(entry) {
+            if (typeof entry === 'string') {
+                const trimmed = entry.trim();
+                if (!trimmed) return null;
+                const direct = WO.getDirectWebsiteUrl(trimmed);
+                if (direct) {
+                    return {
+                        type: 'url',
+                        query: direct,
+                        title: WO.getWebsiteDisplayName ? WO.getWebsiteDisplayName(direct) : direct,
+                        favicon: WO.getWebsiteFaviconUrl ? WO.getWebsiteFaviconUrl(direct) : null
+                    };
+                }
+                return { type: 'text', query: trimmed, title: trimmed, favicon: null };
+            }
+            if (entry && typeof entry === 'object') {
+                const rawQuery = String(entry.query || entry.url || '').trim();
+                if (!rawQuery) return null;
+                const direct = WO.getDirectWebsiteUrl(rawQuery);
+                if (direct || entry.type === 'url') {
+                    const targetUrl = direct || rawQuery;
+                    return {
+                        type: 'url',
+                        query: targetUrl,
+                        title: (entry.title && String(entry.title).trim()) || (WO.getWebsiteDisplayName ? WO.getWebsiteDisplayName(targetUrl) : targetUrl),
+                        favicon: entry.favicon || (WO.getWebsiteFaviconUrl ? WO.getWebsiteFaviconUrl(targetUrl) : null)
+                    };
+                }
+                return { type: 'text', query: rawQuery, title: rawQuery, favicon: null };
+            }
+            return null;
+        }
+        function getHistoryEntryQuery(entry) {
+            if (typeof entry === 'string') return entry;
+            if (entry && typeof entry === 'object') return String(entry.query || entry.url || '');
+            return '';
+        }
+        function getHistoryDedupeKey(entryOrQuery) {
+            const q = getHistoryEntryQuery(entryOrQuery).trim();
+            if (!q) return '';
+            const direct = WO.getDirectWebsiteUrl(q);
+            return (direct || q).toLowerCase();
+        }
         let _historyCache = null;
         function loadHistory() {
             if (_historyCache) return _historyCache;
-            try { const h = localStorage.getItem(WO.SEARCH_HISTORY_KEY); _historyCache = h ? JSON.parse(h) : []; } catch { _historyCache = []; }
+            try {
+                const h = localStorage.getItem(WO.SEARCH_HISTORY_KEY);
+                const parsed = h ? JSON.parse(h) : [];
+                _historyCache = Array.isArray(parsed) ? parsed.filter(Boolean) : [];
+            } catch { _historyCache = []; }
             return _historyCache;
         }
         function saveHistory(query) {
-            if (!query || !query.trim()) return;
+            if (!query || !String(query).trim()) return;
             try {
-                _historyCache = loadHistory().filter(i => i.toLowerCase() !== query.toLowerCase());
-                _historyCache.unshift(query); _historyCache = _historyCache.slice(0, WO.MAX_HISTORY);
+                const trimmed = String(query).trim();
+                const direct = WO.getDirectWebsiteUrl(trimmed);
+                const entry = direct ? {
+                    type: 'url',
+                    query: direct,
+                    title: WO.getWebsiteDisplayName ? WO.getWebsiteDisplayName(direct) : direct,
+                    favicon: WO.getWebsiteFaviconUrl ? WO.getWebsiteFaviconUrl(direct) : null
+                } : trimmed;
+                const dedupeKey = getHistoryDedupeKey(entry);
+                _historyCache = loadHistory().filter(i => getHistoryDedupeKey(i) !== dedupeKey);
+                _historyCache.unshift(entry);
+                _historyCache = _historyCache.slice(0, WO.MAX_HISTORY);
                 localStorage.setItem(WO.SEARCH_HISTORY_KEY, JSON.stringify(_historyCache));
             } catch {}
         }
         function clearHistory() { _historyCache = []; try { localStorage.removeItem(WO.SEARCH_HISTORY_KEY); } catch {} }
         function deleteHistoryItem(query) {
             try {
-                _historyCache = loadHistory().filter(i => i.toLowerCase() !== query.toLowerCase());
+                const dedupeKey = getHistoryDedupeKey(query);
+                _historyCache = loadHistory().filter(i => getHistoryDedupeKey(i) !== dedupeKey);
                 localStorage.setItem(WO.SEARCH_HISTORY_KEY, JSON.stringify(_historyCache));
             } catch {}
         }
@@ -516,15 +574,26 @@
         // ── Recent searches ──────────────────────────────────────────────────
         function renderHistorySuggestions() {
             if (_pastedImageDataUrl || searchInput.value.trim()) return;
-            const history = loadHistory();
+            const history = loadHistory().map(normalizeHistoryEntry).filter(Boolean);
             if (!history.length) { hideSuggestions(); return; }
             WO.currentSuggestions = history.slice(0, 5);
             WO.selectedSuggestionIndex = -1;
             let html = '<div class="suggestion-header"><span>Recent Searches</span></div>';
-            WO.currentSuggestions.forEach((s, i) => {
-                const icon = '<svg class="suggestion-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>';
-                const delBtn = `<button class="suggestion-delete-btn" data-action="delete-item" data-query="${WO.escapeHtml(s)}" title="Remove" aria-label="Remove from history"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>`;
-                html += `<div class="suggestion-item" data-index="${i}" data-query="${WO.escapeHtml(s)}" data-suggestion-mode="google">${icon}<span class="suggestion-text">${WO.escapeHtml(s)}</span>${delBtn}</div>`;
+            const clockIcon = '<svg class="suggestion-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>';
+            const globeFallbackIcon = '<svg class="suggestion-icon suggestion-icon-fallback" style="display:none" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
+            const globeIcon = '<svg class="suggestion-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
+            WO.currentSuggestions.forEach((entry, i) => {
+                const icon = entry.type === 'url'
+                    ? (entry.favicon
+                        ? `<img class="suggestion-favicon" src="${WO.escapeHtml(entry.favicon)}" alt="" loading="lazy"
+                               onload="if(this.naturalWidth<=16){this.style.display='none';this.nextElementSibling.style.display='inline-block';}"
+                               onerror="this.style.display='none';this.nextElementSibling.style.display='inline-block'"
+                           />${globeFallbackIcon}`
+                        : globeIcon)
+                    : clockIcon;
+                const titleAttr = entry.type === 'url' ? ` title="${WO.escapeHtml(entry.query)}"` : '';
+                const delBtn = `<button class="suggestion-delete-btn" data-action="delete-item" data-query="${WO.escapeHtml(entry.query)}" title="Remove" aria-label="Remove from history"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>`;
+                html += `<div class="suggestion-item" data-index="${i}" data-query="${WO.escapeHtml(entry.query)}" data-suggestion-mode="google"${titleAttr}>${icon}<span class="suggestion-text">${WO.escapeHtml(entry.title)}</span>${delBtn}</div>`;
             });
             html += `<div class="suggestion-item suggestion-clear-all" data-action="clear-history" data-suggestion-mode="google"><svg class="suggestion-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg><span class="suggestion-text">Clear all history</span></div>`;
             updateSuggestionsPosition();
@@ -617,6 +686,7 @@
             const tq = query.trim();
             const direct = WO.getDirectWebsiteUrl(tq);
             if (direct) {
+                saveHistory(direct);
                 WO.openURLWithBrowser(direct, inNewTab);
             } else {
                 saveHistory(tq);
@@ -670,7 +740,7 @@
             // Direct URL shortcut (e.g. "youtube") — only when no trailing space
             if (!hasTrailingSpace) {
                 const direct = WO.getDirectWebsiteUrl(tq);
-                if (direct) { WO.openURLWithBrowser(direct, inNewTab); searchInput.value = ''; searchInput.blur(); if (typeof autoResizeSearchInput === 'function') autoResizeSearchInput(); hideSuggestions(); if (clearSearchBtn) clearSearchBtn.style.display = 'none'; return; }
+                if (direct) { saveHistory(direct); WO.openURLWithBrowser(direct, inNewTab); searchInput.value = ''; searchInput.blur(); if (typeof autoResizeSearchInput === 'function') autoResizeSearchInput(); hideSuggestions(); if (clearSearchBtn) clearSearchBtn.style.display = 'none'; return; }
             }
 
             // Keyword suggestion selected via arrow keys → open it; otherwise open first suggestion
@@ -720,6 +790,8 @@
                 const r = WO.currentKeywordSuggestions[Number(item.dataset.index)];
                 if (r) {
                     e.preventDefault(); e.stopPropagation();
+                    const pastedUrl = WO.getDirectWebsiteUrl(searchInput.value);
+                    if (pastedUrl) saveHistory(pastedUrl);
                     if (r.keyword && r.groupIndex != null) WO.incrementKeywordClick(r.groupIndex, r.keyword);
                     WO.openURLWithBrowser(r.targetUrl, e.ctrlKey || e.metaKey);
                     searchInput.value = ''; searchInput.blur(); if (typeof autoResizeSearchInput === 'function') autoResizeSearchInput(); hideSuggestions();
@@ -737,6 +809,8 @@
                 const r = WO.currentKeywordSuggestions[Number(item.dataset.index)];
                 if (r) {
                     e.preventDefault(); e.stopPropagation();
+                    const pastedUrl = WO.getDirectWebsiteUrl(searchInput.value);
+                    if (pastedUrl) saveHistory(pastedUrl);
                     if (r.keyword && r.groupIndex != null) WO.incrementKeywordClick(r.groupIndex, r.keyword);
                     WO.openURLWithBrowser(r.targetUrl, true);
                 }
@@ -999,7 +1073,23 @@
             if (delBtn) {
                 e.stopPropagation();
                 const q = delBtn.dataset.query;
-                if (q) { deleteHistoryItem(q); renderHistorySuggestions(); }
+                const row = delBtn.closest('.suggestion-item');
+                if (!q) return;
+                if (row && row.classList.contains('is-removing')) return;
+                deleteHistoryItem(q);
+                const reducedMotion = document.documentElement.dataset.reducedMotion === 'true' ||
+                    (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+                if (row && !reducedMotion) {
+                    row.style.maxHeight = row.offsetHeight + 'px';
+                    void row.offsetHeight;
+                    row.classList.add('is-removing');
+                    setTimeout(() => {
+                        if (!row.isConnected || searchInput.value.trim() || _pastedImageDataUrl) return;
+                        renderHistorySuggestions();
+                    }, 240);
+                } else {
+                    renderHistorySuggestions();
+                }
                 return;
             }
             const item = e.target.closest('.suggestion-item');

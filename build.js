@@ -119,6 +119,7 @@ async function build() {
         'js/render.js',
         'js/crud.js',
         'js/ui.js',
+        'js/dynamic-links.js',
         'js/preferences.js',
         'js/search.js',
         'js/link-health.js',

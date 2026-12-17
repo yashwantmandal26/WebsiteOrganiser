@@ -119,6 +119,14 @@ Administrative actions are protected to maintain organization integrity.
 
 ## 📋 Changelog
 
+### v1.0.43 (2026-12-17)
+- 🔗 **Search History Link Saving with Name & Favicon**:
+  - Pasted or typed website links (including deep/long URLs) are now saved in search bar history with their proper website name (e.g. `Amazon`) and favicon logo, while preserving normal search behavior and opening the full URL when clicked.
+- ✨ **Search History Removal Visual Effect**:
+  - Removing an entry via the cross (`×`) button now plays a smooth silent slide-fade-collapse transition.
+- 🔊 **Single Hover Sound per Website Tile**:
+  - Fixed desktop tile hover sound so it plays once when entering a tile and does not re-trigger while moving across icons/text/counters inside the same tile or leaving it.
+
 ### v1.0.36 (2026-11-04)
 - 🎯 **Fixed Dashboard Cards Hiding on Search**:
   - Reverted intrusive dashboard grid filtering during search bar typing — all 12 categories and cards remain completely visible on screen.

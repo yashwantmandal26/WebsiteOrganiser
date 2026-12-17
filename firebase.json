@@ -17,6 +17,8 @@
       "test.js",
       "test-app.js",
       "build.js",
+      "scripts/**",
+      "sites.example.json",
       "README.md",
       "websiteorganiser-*.json",
       "scratch/**",

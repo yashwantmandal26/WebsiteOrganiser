@@ -436,9 +436,11 @@
     };
 
     // ── URL Opening ───────────────────────────────────────────────────────
-    WO.resolveDynamicURL = function (url) {
-        return url || '';
-    };
+    if (typeof WO.resolveDynamicURL !== 'function') {
+        WO.resolveDynamicURL = function (url) {
+            return url || '';
+        };
+    }
 
     WO.openURLWithBrowser = function (url, inNewTab = false) {
         const finalUrl = WO.resolveDynamicURL(url);
@@ -879,9 +881,22 @@
             else if (action === 'delete-group') WO.deleteGroup(groupIndex);
         });
 
-        // Hover Sound (Desktop)
+        // Hover Sound (Desktop) — fire once on entering a tile, never again while moving inside it or leaving it
         if (!('ontouchstart' in window) && !navigator.maxTouchPoints) {
-            groupsContainer.addEventListener('mouseenter', e => { if (e.target.closest('.keyword-grid-preview-item')) WO.playHoverSound(); }, true);
+            let lastHoveredItem = null;
+            groupsContainer.addEventListener('mouseover', e => {
+                const item = e.target.closest('.keyword-grid-preview-item');
+                if (!item) {
+                    lastHoveredItem = null;
+                    return;
+                }
+                if (item === lastHoveredItem) return;
+                lastHoveredItem = item;
+                WO.playHoverSound();
+            });
+            groupsContainer.addEventListener('mouseleave', () => {
+                lastHoveredItem = null;
+            });
         }
 
         // Context Menu Delegation

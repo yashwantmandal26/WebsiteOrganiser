@@ -1,0 +1,16 @@
+{
+  "updatedAt": "2026-12-13T00:00:00.000Z",
+  "sites": {
+    "example-portal": {
+      "aliases": [
+        "example",
+        "example.com",
+        "https://example.com/"
+      ],
+      "entryUrl": "https://example.com/",
+      "resolvedUrl": "https://example.com/",
+      "checkedAt": "2026-12-13T00:00:00.000Z",
+      "status": "alive"
+    }
+  }
+}

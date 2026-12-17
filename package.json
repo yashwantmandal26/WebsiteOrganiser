@@ -1,6 +1,6 @@
 {
   "name": "websiteorganiser-scraper",
-  "version": "1.0.42",
+  "version": "1.0.43",
   "private": true,
   "scripts": {
     "start": "node server.js",

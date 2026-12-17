@@ -151,6 +151,7 @@
         WO.initImportExport();
         if (typeof WO.initActivityLoggerUI === 'function') WO.initActivityLoggerUI();
         if (typeof WO.initLinkHealth === 'function') WO.initLinkHealth();
+        if (typeof WO.initDynamicLinks === 'function') WO.initDynamicLinks();
         if (typeof WO.initEasterEggs === 'function') WO.initEasterEggs();
 
         // ─── Global Keyword Tooltip Portal ────────────────────────────────────

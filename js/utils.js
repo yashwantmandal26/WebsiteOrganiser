@@ -326,6 +326,195 @@
         return null;
     };
 
+    // ─── Search History Website Name & Favicon Helpers ────────────────────────
+    const HISTORY_HOST_MAP = {
+        'youtu.be': 'YouTube',
+        'music.youtube.com': 'YouTube Music',
+        'studio.youtube.com': 'YouTube Studio',
+        'mail.google.com': 'Gmail',
+        'drive.google.com': 'Google Drive',
+        'docs.google.com': 'Google Docs',
+        'sheets.google.com': 'Google Sheets',
+        'slides.google.com': 'Google Slides',
+        'meet.google.com': 'Google Meet',
+        'calendar.google.com': 'Google Calendar',
+        'photos.google.com': 'Google Photos',
+        'translate.google.com': 'Google Translate',
+        'maps.google.com': 'Google Maps',
+        'gemini.google.com': 'Gemini',
+        'play.google.com': 'Google Play',
+        'chromewebstore.google.com': 'Chrome Web Store',
+        'gist.github.com': 'GitHub Gist',
+        'developer.mozilla.org': 'MDN Web Docs',
+        'news.ycombinator.com': 'Hacker News',
+        'open.spotify.com': 'Spotify',
+        'wa.me': 'WhatsApp',
+        't.me': 'Telegram',
+        'fb.com': 'Facebook',
+        'lnkd.in': 'LinkedIn',
+        'amzn.to': 'Amazon',
+        'amzn.in': 'Amazon',
+        'timesofindia.indiatimes.com': 'Times of India',
+        'economictimes.indiatimes.com': 'Economic Times',
+        'x.com': 'X',
+        'twitter.com': 'Twitter'
+    };
+
+    const HISTORY_BRAND_MAP = {
+        amazon: 'Amazon',
+        google: 'Google',
+        youtube: 'YouTube',
+        facebook: 'Facebook',
+        instagram: 'Instagram',
+        linkedin: 'LinkedIn',
+        github: 'GitHub',
+        gitlab: 'GitLab',
+        whatsapp: 'WhatsApp',
+        reddit: 'Reddit',
+        wikipedia: 'Wikipedia',
+        chatgpt: 'ChatGPT',
+        openai: 'OpenAI',
+        deepseek: 'DeepSeek',
+        perplexity: 'Perplexity',
+        claude: 'Claude',
+        grok: 'Grok',
+        netflix: 'Netflix',
+        hotstar: 'Hotstar',
+        primevideo: 'Prime Video',
+        spotify: 'Spotify',
+        discord: 'Discord',
+        telegram: 'Telegram',
+        tiktok: 'TikTok',
+        pinterest: 'Pinterest',
+        twitch: 'Twitch',
+        flipkart: 'Flipkart',
+        myntra: 'Myntra',
+        ajio: 'AJIO',
+        meesho: 'Meesho',
+        zomato: 'Zomato',
+        swiggy: 'Swiggy',
+        makemytrip: 'MakeMyTrip',
+        paytm: 'Paytm',
+        phonepe: 'PhonePe',
+        paypal: 'PayPal',
+        ebay: 'eBay',
+        walmart: 'Walmart',
+        imdb: 'IMDb',
+        bbc: 'BBC',
+        cnn: 'CNN',
+        ndtv: 'NDTV',
+        espn: 'ESPN',
+        espncricinfo: 'ESPNcricinfo',
+        cricbuzz: 'Cricbuzz',
+        irctc: 'IRCTC',
+        sbi: 'SBI',
+        hdfcbank: 'HDFC Bank',
+        stackoverflow: 'Stack Overflow',
+        geeksforgeeks: 'GeeksforGeeks',
+        w3schools: 'W3Schools',
+        huggingface: 'Hugging Face',
+        npmjs: 'npm',
+        pypi: 'PyPI',
+        steampowered: 'Steam',
+        epicgames: 'Epic Games',
+        canva: 'Canva',
+        figma: 'Figma',
+        notion: 'Notion',
+        quora: 'Quora',
+        medium: 'Medium',
+        microsoft: 'Microsoft',
+        apple: 'Apple',
+        adobe: 'Adobe',
+        yahoo: 'Yahoo',
+        bing: 'Bing',
+        duckduckgo: 'DuckDuckGo',
+        udemy: 'Udemy',
+        coursera: 'Coursera',
+        kaggle: 'Kaggle',
+        vercel: 'Vercel',
+        netlify: 'Netlify',
+        cloudflare: 'Cloudflare',
+        nytimes: 'NYTimes'
+    };
+
+    const MULTI_PART_SLDS = new Set(['co', 'com', 'org', 'net', 'gov', 'edu', 'ac', 'mil', 'nic', 'res']);
+
+    WO.getWebsiteDisplayName = function (inputUrl) {
+        const normalised = WO.normaliseKeywordUrl(inputUrl);
+        if (!normalised) return String(inputUrl || '').trim();
+        try {
+            const parsed = new URL(normalised);
+            const hostname = parsed.hostname.toLowerCase();
+            if (hostname === 'localhost' || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)) {
+                return parsed.host;
+            }
+            const hostNoWww = hostname.replace(/^www\d*\./, '');
+
+            // Path-specific well-known Google products
+            if (hostNoWww === 'google.com' || hostNoWww.startsWith('google.')) {
+                const p = parsed.pathname.toLowerCase();
+                if (p === '/maps' || p.startsWith('/maps/')) return 'Google Maps';
+                if (p === '/translate' || p.startsWith('/translate/')) return 'Google Translate';
+                if (p === '/flights' || p.startsWith('/flights/')) return 'Google Flights';
+                if (p === '/finance' || p.startsWith('/finance/')) return 'Google Finance';
+            }
+
+            const directMapped =
+                HISTORY_HOST_MAP[hostname] ||
+                HISTORY_HOST_MAP[hostNoWww] ||
+                (WO.DOMAIN_DISPLAY_MAP && (WO.DOMAIN_DISPLAY_MAP[hostname] || WO.DOMAIN_DISPLAY_MAP[hostNoWww]));
+            if (directMapped) return directMapped;
+
+            const parts = hostNoWww.split('.').filter(Boolean);
+            let regDomain = hostNoWww;
+            let brandLabel = parts[0] || hostNoWww;
+            if (parts.length >= 3 && MULTI_PART_SLDS.has(parts[parts.length - 2]) && parts[parts.length - 1].length === 2) {
+                regDomain = parts.slice(-3).join('.');
+                brandLabel = parts[parts.length - 3];
+            } else if (parts.length >= 2) {
+                regDomain = parts.slice(-2).join('.');
+                brandLabel = parts[parts.length - 2];
+            }
+
+            const regMapped =
+                HISTORY_HOST_MAP[regDomain] ||
+                (WO.DOMAIN_DISPLAY_MAP && WO.DOMAIN_DISPLAY_MAP[regDomain]) ||
+                HISTORY_BRAND_MAP[brandLabel];
+            if (regMapped) return regMapped;
+
+            return WO.formatDisplayName(brandLabel);
+        } catch {
+            return String(inputUrl || '').trim();
+        }
+    };
+
+    WO.getWebsiteFaviconUrl = function (inputUrl) {
+        const normalised = WO.normaliseKeywordUrl(inputUrl);
+        if (!normalised) return null;
+        try {
+            const parsed = new URL(normalised);
+            const hostname = parsed.hostname.toLowerCase();
+            const hostNoWww = hostname.replace(/^www\d*\./, '');
+            const firstLabel = hostNoWww.split('.')[0];
+
+            const brandIcon = WO.BRAND_ICONS && (
+                WO.BRAND_ICONS[hostNoWww] ||
+                WO.BRAND_ICONS[hostname] ||
+                WO.BRAND_ICONS[firstLabel]
+            );
+            if (brandIcon) return brandIcon;
+
+            if (hostNoWww === 'localhost' || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostNoWww)) {
+                return null;
+            }
+
+            const faviconHost = hostNoWww === 'youtu.be' ? 'youtube.com' : hostNoWww;
+            return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(faviconHost)}&sz=64`;
+        } catch {
+            return null;
+        }
+    };
+
     // ─── Search Scoring & Priority by Match Position ───────────────────────────
     WO.isWordBoundary = function (str, idx) {
         if (!str || idx <= 0) return true;
